@@ -60,21 +60,29 @@ def group_label(group):
     return f"{group[0]}–{group[1]}"
 
 
-def group_members(group):
-    """Множество номеров элементов выбранной группы."""
-    return set(range(group[0], group[1] + 1)) if group else set()
+def groups_label(groups):
+    """Подпись выбранных групп, например 1–2 + 4–5."""
+    return " + ".join(group_label(group) for group in groups)
 
 
-def find_group(connection, label):
-    """Находит группу по её подписи для выбранного соединения."""
-    for group in group_options(connection):
-        if group_label(group) == label:
-            return group
+def group_members(groups):
+    """Множество номеров элементов во всех выбранных группах."""
+    members = set()
+    for group in groups or ():
+        members.update(range(group[0], group[1] + 1))
+    return members
+
+
+def find_groups(connection, label):
+    """Находит набор групп по его подписи для выбранного соединения."""
+    for groups in group_options(connection):
+        if groups_label(groups) == label:
+            return groups
     return None
 
 
-def group_options(connection):
-    """Допустимые группы для общего резервирования."""
+def allowed_groups(connection):
+    """Допустимые отдельные группы для общего резервирования."""
     if connection == "series":
         return [
             (start, end)
@@ -91,15 +99,29 @@ def group_options(connection):
     return []
 
 
-def mixed_extra_count(connection, group=None, individuals=None, parallel_extra=0):
+def group_options(connection):
+    """Допустимые наборы групп: одна группа или две группы по два элемента."""
+    blocks = allowed_groups(connection)
+    options = [(block,) for block in blocks]
+    for index, first in enumerate(blocks):
+        first_members = set(range(first[0], first[1] + 1))
+        for second in blocks[index + 1:]:
+            second_members = set(range(second[0], second[1] + 1))
+            if first_members & second_members:
+                continue
+            if len(first_members) + len(second_members) <= MAX_EXTRA:
+                options.append((first, second))
+    return options
+
+
+def mixed_extra_count(connection, groups=None, individuals=None, parallel_extra=0):
     """Сколько резервных элементов добавляется в смешанном режиме."""
     if connection == "parallel":
         return parallel_extra
-    group_size = group[1] - group[0] + 1 if group else 0
-    return group_size + len(individuals or ())
+    return len(group_members(groups)) + len(individuals or ())
 
 
-def mixed_probability(p, connection, group=None, individuals=None, parallel_extra=0):
+def mixed_probability(p, connection, groups=None, individuals=None, parallel_extra=0):
     """Смешанное резервирование с выбором резервируемых элементов."""
     q = 1 - p
     individuals = set(individuals or ())
@@ -108,8 +130,8 @@ def mixed_probability(p, connection, group=None, individuals=None, parallel_extr
         # В параллельной схеме все элементы просто включаются параллельно.
         return 1 - q ** (ELEMENTS + parallel_extra)
 
-    group = tuple(group) if group else None
-    group_elements = group_members(group)
+    groups = tuple(groups or ())
+    group_elements = group_members(groups)
 
     if len(group_elements) + len(individuals) > MAX_EXTRA:
         raise ValueError(f"Можно добавить не более {MAX_EXTRA} резервных элементов.")
@@ -117,27 +139,23 @@ def mixed_probability(p, connection, group=None, individuals=None, parallel_extr
         raise ValueError("Элементы группы не должны выбираться повторно.")
 
     if connection == "series":
-        probability = 1.0
-        if group:
-            # Вся выбранная группа резервируется одной копией.
-            probability *= 1 - (1 - p ** len(group_elements)) ** 2
-        for number in range(1, ELEMENTS + 1):
-            if number in group_elements:
-                continue
-            if number in individuals:
-                probability *= 1 - q ** 2
-            else:
-                probability *= p
+        probability = p ** (ELEMENTS - len(group_elements) - len(individuals))
+        for group in groups:
+            # Каждая выбранная группа резервируется одной копией.
+            group_size = group[1] - group[0] + 1
+            probability *= 1 - (1 - p ** group_size) ** 2
+        probability *= (1 - q ** 2) ** len(individuals)
         return probability
 
     # Смешанная схема 2×3: считаем резервные элементы в каждой группе.
     group1_extra = 0
     group2_extra = 0
-    if group:
-        if all(number <= GROUP_SIZE for number in group_elements):
-            group1_extra += len(group_elements)
-        elif all(number > GROUP_SIZE for number in group_elements):
-            group2_extra += len(group_elements)
+    for group in groups:
+        members = group_members((group,))
+        if all(number <= GROUP_SIZE for number in members):
+            group1_extra += len(members)
+        elif all(number > GROUP_SIZE for number in members):
+            group2_extra += len(members)
         else:
             raise ValueError("Группа должна входить в одну из групп 1–3 или 4–6.")
 
@@ -152,7 +170,7 @@ def mixed_probability(p, connection, group=None, individuals=None, parallel_extr
     ) * (1 - q ** (GROUP_SIZE + group2_extra))
 
 
-def calculate(lam, t, connection, reserve, group=None, individuals=None, parallel_extra=0):
+def calculate(lam, t, connection, reserve, groups=None, individuals=None, parallel_extra=0):
     """Возвращает все числа, которые показывает программа."""
     p = math.exp(-lam * t)
     q = 1 - p
@@ -165,11 +183,11 @@ def calculate(lam, t, connection, reserve, group=None, individuals=None, paralle
         probability = separate_reserve_probability(p, connection)
     else:
         probability = mixed_probability(
-            p, connection, group, individuals, parallel_extra
+            p, connection, groups, individuals, parallel_extra
         )
 
     if reserve == "mixed":
-        extra = mixed_extra_count(connection, group, individuals, parallel_extra)
+        extra = mixed_extra_count(connection, groups, individuals, parallel_extra)
     else:
         extra = extra_elements(reserve)
 
@@ -293,9 +311,10 @@ def draw_connection(canvas, connection):
         )
 
 
-def draw_mixed_reserve(canvas, connection, group=None, individuals=None, parallel_extra=0):
+def draw_mixed_reserve(canvas, connection, groups=None, individuals=None, parallel_extra=0):
     """Рисует итоговую схему для настроенного смешанного резервирования."""
     individuals = set(individuals or ())
+    groups = tuple(groups or ())
 
     if connection == "series":
         xs = [40, 101, 162, 223, 284, 345]
@@ -311,7 +330,7 @@ def draw_mixed_reserve(canvas, connection, group=None, individuals=None, paralle
                 )
         draw_wire(canvas, xs[-1] + box_w / 2, y_main, 390, y_main)
 
-        if group:
+        for group in groups:
             first, last = group
             left_node = xs[first - 1] - box_w / 2
             right_node = xs[last - 1] + box_w / 2
@@ -340,8 +359,9 @@ def draw_mixed_reserve(canvas, connection, group=None, individuals=None, paralle
             )
 
         parts = []
-        if group:
-            parts.append(f"группа {group_label(group)}")
+        if groups:
+            word = "группа" if len(groups) == 1 else "группы"
+            parts.append(f"{word} {groups_label(groups)}")
         if individuals:
             word = "элемент" if len(individuals) == 1 else "элементы"
             parts.append(f"{word} {', '.join(map(str, sorted(individuals)))}")
@@ -353,8 +373,7 @@ def draw_mixed_reserve(canvas, connection, group=None, individuals=None, paralle
 
     elif connection == "mixed":
         reserved = set(individuals)
-        if group:
-            reserved.update(group_members(group))
+        reserved.update(group_members(groups))
 
         main_groups = ((1, 2, 3), (4, 5, 6))
         centers = (125, 300)
@@ -433,7 +452,7 @@ def draw_reserve(
     canvas,
     reserve,
     connection,
-    group=None,
+    groups=None,
     individuals=None,
     parallel_extra=0,
 ):
@@ -496,7 +515,7 @@ def draw_reserve(
         )
 
     else:
-        draw_mixed_reserve(canvas, connection, group, individuals, parallel_extra)
+        draw_mixed_reserve(canvas, connection, groups, individuals, parallel_extra)
 
 
 def main():
@@ -526,18 +545,18 @@ def main():
         connection = connection_var.get()
         if connection == "parallel":
             return {
-                "group": None,
+                "groups": (),
                 "individuals": set(),
                 "parallel_extra": int(mixed_parallel_var.get()),
             }
 
-        group = find_group(connection, mixed_group_var.get())
+        groups = find_groups(connection, mixed_group_var.get())
         individuals = {
             number for number, variable in mixed_element_vars.items() if variable.get()
         }
-        if group:
-            individuals -= group_members(group)
-        return {"group": group, "individuals": individuals, "parallel_extra": 0}
+        if groups:
+            individuals -= group_members(groups)
+        return {"groups": groups, "individuals": individuals, "parallel_extra": 0}
 
     def current_extra():
         if reserve_var.get() == "mixed":
@@ -551,12 +570,13 @@ def main():
         extra = current_extra()
         text = f"Соединение: «{CONNECTIONS[connection]}». Резервирование: «{RESERVE_MODES[reserve]}»."
         if reserve == "mixed" and connection != "parallel":
-            if config["group"]:
-                text += f" Общий резерв: группа {group_label(config['group'])}."
+            if config["groups"]:
+                word = "группа" if len(config["groups"]) == 1 else "группы"
+                text += f" Общий резерв: {word} {groups_label(config['groups'])}."
             if config["individuals"]:
                 numbers = ", ".join(map(str, sorted(config["individuals"])))
                 text += f" По отдельности: {numbers}."
-            if not config["group"] and not config["individuals"]:
+            if not config["groups"] and not config["individuals"]:
                 text += " Резервные элементы не выбраны."
         text += f" Резервных элементов: {extra}, всего элементов: {ELEMENTS + extra}."
         info_var.set(text)
@@ -694,12 +714,12 @@ def main():
         check.pack(side="left", padx=(4, 0))
         element_checks[number] = check
 
-    ttk.Label(series_row, text="   Общий резерв группы:").pack(side="left")
+    ttk.Label(series_row, text="Группы (целиком):").pack(side="left", padx=(12, 0))
     group_combo = ttk.Combobox(
         series_row,
         textvariable=mixed_group_var,
         state="readonly",
-        width=6,
+        width=12,
         values=("нет",),
     )
     group_combo.pack(side="left", padx=(4, 0))
@@ -710,7 +730,7 @@ def main():
     )
     ttk.Label(
         series_controls,
-        text="Группа резервируется целиком; отмеченные элементы — каждый со своим "
+        text="Группы резервируются целиком; отмеченные элементы — каждый со своим "
         "резервом. Всего не более 4 резервных элементов.",
         foreground="#555555",
     ).pack(anchor="w", pady=(4, 0))
@@ -782,12 +802,12 @@ def main():
         series_controls.pack(fill="x")
 
         options = group_options(connection)
-        group = find_group(connection, mixed_group_var.get())
-        group_combo["values"] = ["нет"] + [group_label(group) for group in options]
-        if group is None:
+        groups = find_groups(connection, mixed_group_var.get())
+        group_combo["values"] = ["нет"] + [groups_label(plan) for plan in options]
+        if groups is None:
             mixed_group_var.set("нет")
 
-        group_elements = group_members(group)
+        group_elements = group_members(groups)
         for number in group_elements:
             mixed_element_vars[number].set(False)
 
@@ -801,12 +821,12 @@ def main():
             candidate_elements = group_members(candidate)
             outside = len(selected - candidate_elements)
             if len(candidate_elements) + outside <= MAX_EXTRA:
-                valid_labels.append(group_label(candidate))
+                valid_labels.append(groups_label(candidate))
         group_combo["values"] = valid_labels
 
         if mixed_group_var.get() not in valid_labels:
             mixed_group_var.set("нет")
-            group = None
+            groups = None
             group_elements = set()
 
         total = len(group_elements) + len(selected)
