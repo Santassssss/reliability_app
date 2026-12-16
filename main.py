@@ -223,6 +223,62 @@ def read_positive(text, name):
     return value
 
 
+HELP_TEXT = """# Расчёт надёжности системы из 6 элементов
+
+# 1. Что делает программа
+Программа рассчитывает вероятность безотказной работы системы из шести одинаковых невосстанавливаемых элементов за заданное время. Все элементы имеют постоянную интенсивность отказов; отказы независимы, восстановление не учитывается.
+
+# 2. Какие параметры вводит пользователь
+• Интенсивность отказов λ, 1/ч — положительное число.
+• Время работы t, ч — положительное число.
+В полях можно использовать запятую или точку. Для одного элемента:
+p = exp(−λt), q = 1 − p,
+где p — вероятность безотказной работы, q — вероятность отказа.
+
+# 3. Что можно выбрать
+Соединение:
+• последовательное — все 6 элементов включены последовательно;
+• параллельное — все 6 элементов включены параллельно;
+• смешанное (2×3) — две последовательные группы по три параллельных элемента.
+
+Резервирование:
+• без резервирования — 0 дополнительных элементов;
+• общее — вторая копия всей системы, 6 дополнительных элементов;
+• раздельное — по одному резервному элементу на каждый исходный, 6 дополнительных элементов;
+• смешанное — от 0 до 4 резервных элементов.
+
+# 4. Настройка смешанного резервирования
+Для последовательного и смешанного соединений:
+• флажки 1–6 — выбранные элементы резервируются отдельно (параллельно каждому);
+• поле «Группы (целиком)» — выбранная группа или две группы резервируются целиком.
+Для последовательной схемы можно выбрать одну группу из 2–4 элементов или две непересекающиеся группы по 2 элемента. Для схемы 2×3 — одну группу из 2–3 элементов внутри 1–3 или 4–6 либо две группы по 2 элемента (по одной в каждой из групп 1–3 и 4–6).
+Запись «1–2 + 4–5» означает две отдельные группы по два элемента.
+Всего можно добавить не более 4 резервных элементов. Элементы выбранных групп блокируются для отдельных флажков; при достижении четырёх резервов остальные флажки также блокируются.
+Для параллельного соединения в смешанном режиме задаётся только количество добавляемых элементов (0–4).
+Если в смешанном режиме ничего не выбрано, расчёт выполняется для исходной схемы.
+
+# 5. Как получить результат
+Нажмите «Рассчитать». Программа выведет:
+• P(t) — суммарную вероятность безотказной работы системы;
+• Q(t) = 1 − P(t) — вероятность отказа;
+• p — вероятность безотказной работы одного элемента;
+• количество добавленных и общее количество элементов.
+После изменения параметров, соединения, режима или настройки резервов результат сбрасывается — снова нажмите «Рассчитать».
+
+# 6. Схемы
+В окне показаны две схемы: слева основная, справа — с учётом резерва. Синие элементы — основные, оранжевые — резервные, штрих у номера означает резервный элемент. Схемы перерисовываются автоматически.
+
+# 7. Формулы и допущения
+Последовательное соединение: P = p⁶.
+Параллельное: P = 1 − q⁶.
+Смешанное 2×3: P = (1 − q³)².
+Общее резервирование: P = 1 − (1 − P₀)².
+Раздельное резервирование: p заменяется на p′ = 1 − q².
+Смешанное резервирование: от 0 до 4 резервов распределяются между отдельными элементами и группами. Каждая группа резервируется отдельной копией.
+Отказы независимы, интенсивность отказов постоянна, восстановление не учитывается.
+"""
+
+
 def draw_element(
     canvas, cx, cy, text, width, height, reserve=False, font=WINDOW_FONT
 ):
@@ -653,11 +709,64 @@ def main():
         canvas.pack()
         return canvas
 
-    content = ttk.Frame(window, padding=12)
+    def show_help():
+        help_window = tk.Toplevel(window)
+        help_window.title("Справка по программе")
+        help_window.minsize(620, 420)
+        x = max(0, window.winfo_rootx() + (window.winfo_width() - 780) // 2)
+        y = max(0, window.winfo_rooty() + (window.winfo_height() - 620) // 2)
+        help_window.geometry(f"780x620+{x}+{y}")
+        help_window.transient(window)
+
+        frame = ttk.Frame(help_window, padding=(12, 12, 12, 4))
+        frame.pack(fill="both", expand=True)
+        text = tk.Text(
+            frame,
+            wrap="word",
+            font=("Segoe UI", 10),
+            padx=10,
+            pady=8,
+            relief="flat",
+        )
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
+
+        text.tag_configure(
+            "heading",
+            font=("Segoe UI", 10, "bold"),
+            foreground="#1F3864",
+            spacing1=6,
+        )
+        for line in HELP_TEXT.splitlines():
+            if line.startswith("# "):
+                text.insert("end", line[2:] + "\n", "heading")
+            else:
+                text.insert("end", line + "\n")
+        text.configure(state="disabled")
+        text.focus_set()
+
+        ttk.Button(help_window, text="Закрыть", command=help_window.destroy).pack(
+            pady=(0, 10)
+        )
+        help_window.bind("<Escape>", lambda event: help_window.destroy())
+        help_window.grab_set()
+
+    content = ttk.Frame(window, padding=(12, 8, 12, 8))
     content.pack(fill="both", expand=True)
 
+    # Кнопка справки над параметрами.
+    top_bar = ttk.Frame(content)
+    top_bar.pack(fill="x")
+    ttk.Button(top_bar, text="?", width=3, command=show_help).pack(
+        side="right", pady=(0, 4)
+    )
+
     # Исходные данные.
-    params = ttk.LabelFrame(content, text="Исходные данные", padding=12)
+    params = ttk.LabelFrame(
+        content, text="Исходные данные", padding=(12, 8, 12, 8)
+    )
     params.pack(fill="x")
 
     ttk.Label(params, text="Интенсивность отказов λ, 1/ч:").grid(
@@ -675,7 +784,7 @@ def main():
 
     # Выбор схемы и вида резервирования.
     choice_frame = ttk.Frame(content)
-    choice_frame.pack(fill="x", pady=12)
+    choice_frame.pack(fill="x", pady=8)
     choice_frame.columnconfigure(0, weight=1)
     choice_frame.columnconfigure(1, weight=1)
 
@@ -762,7 +871,7 @@ def main():
 
     # Схемы для выбранных опций.
     scheme_frame = ttk.Frame(content)
-    scheme_frame.pack(fill="x", pady=(0, 8))
+    scheme_frame.pack(fill="x", pady=(0, 4))
     scheme_frame.columnconfigure(0, weight=1)
     scheme_frame.columnconfigure(1, weight=1)
 
@@ -841,7 +950,7 @@ def main():
         mixed_count_var.set(f"Добавлено: {total} из {MAX_EXTRA}")
 
     controls = ttk.Frame(content)
-    controls.pack(fill="x", pady=4)
+    controls.pack(fill="x", pady=2)
     ttk.Label(
         controls,
         textvariable=info_var,
@@ -854,7 +963,7 @@ def main():
 
     # Результат.
     result_frame = ttk.LabelFrame(content, text="Результат", padding=12)
-    result_frame.pack(fill="x", pady=(8, 0))
+    result_frame.pack(fill="x", pady=(4, 0))
 
     ttk.Label(
         result_frame,
